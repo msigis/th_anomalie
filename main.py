@@ -1,8 +1,12 @@
 from fastapi import FastAPI, HTTPException, Body, Path
 from pydantic import BaseModel, Extra
 from pymongo import MongoClient
+from fastapi.responses import StreamingResponse
 import os
 import uvicorn
+import io
+import matplotlib.pyplot as plt
+
 
 app = FastAPI()
 
@@ -162,6 +166,51 @@ async def get_countries():
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Errore durante l'estrazione: {str(e)}")
+    
+    # ==============================================================================
+# --- ENDPOINT GET: GRAFICO A TORTA PER COUNTRY E STATUS ---
+# ==============================================================================
+@app.get("/grafico")
+async def get_grafico():
+    """
+    Genera e restituisce un grafico a torta basato sui documenti nel database.
+    Raggruppa i dati per 'country' e mostra la distribuzione.
+    """
+    if collection is None:
+        raise HTTPException(status_code=500, detail="Database non configurato.")
+
+    try:
+        # 1. Usa l'aggregazione di MongoDB per contare i documenti per country
+        pipeline = [
+            {"$group": {"_id": "$country", "count": {"$sum": 1}}},
+            {"$sort": {"count": -1}} # Ordina dal più frequente al meno
+        ]
+        risultati = list(collection.aggregate(pipeline))
+
+        if not risultati:
+            raise HTTPException(status_code=404, detail="Nessun dato trovato per generare il grafico.")
+
+        # 2. Prepara i dati per Matplotlib
+        labels = [str(r["_id"]) for r in risultati]  # I nomi delle country (es. IT, BE)
+        sizes = [r["count"] for r in risultati]      # I conteggi
+
+        # 3. Crea il grafico a torta
+        plt.figure(figsize=(8, 6)) # Dimensione del grafico
+        plt.pie(sizes, labels=labels, autopct='%1.1f%%', startangle=140, colors=plt.cm.Paired.colors)
+        plt.title(f"Distribuzione Documenti per Country (Target: {DB_TARGET})")
+        plt.axis('equal') # Assicura che il grafico sia un cerchio perfetto
+
+        # 4. Salva il grafico in un buffer di memoria (invece che su disco)
+        buf = io.BytesIO()
+        plt.savefig(buf, format='png', bbox_inches='tight')
+        buf.seek(0)
+        plt.close() # Libera la memoria
+
+        # 5. Restituisce l'immagine come risposta HTTP
+        return StreamingResponse(buf, media_type="image/png")
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Errore durante la generazione del grafico: {str(e)}")
     
 # ==============================================================================
 # --- CONFIGURAZIONE AVVIO ---
