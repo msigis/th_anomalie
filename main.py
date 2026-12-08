@@ -135,6 +135,34 @@ async def leggi_tutti():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     
+    
+    # ==============================================================================
+# --- ENDPOINT GET: LISTA DELLE COUNTRY UNICHE ---
+# ==============================================================================
+@app.get("/countries")
+async def get_countries():
+    """
+    Restituisce una lista di tutte le country uniche presenti nel database.
+    """
+    if collection is None:
+        raise HTTPException(status_code=500, detail="Database non configurato o non raggiungibile.")
+
+    try:
+        # 'distinct' è un'operazione nativa di MongoDB che estrae i valori unici di un campo
+        countries = collection.distinct("country")
+        
+        # Rimuoviamo eventuali valori None (se qualche documento non aveva il campo country)
+        countries = [c for c in countries if c is not None]
+        
+        return {
+            "status": "success",
+            "target": DB_TARGET,
+            "total": len(countries),
+            "countries": countries
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Errore durante l'estrazione: {str(e)}")
+    
 # ==============================================================================
 # --- CONFIGURAZIONE AVVIO ---
 # ==============================================================================
