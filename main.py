@@ -6,8 +6,9 @@ import os
 import uvicorn
 import io
 import re
+import datetime
 import matplotlib
-matplotlib.use('Agg')  # Backend non interattivo obbligatorio per Render
+matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 app = FastAPI()
@@ -33,22 +34,20 @@ MONGO_URI_LOCAL = os.getenv(
 # --- Inizializzazione Client in base alla scelta ---
 client = None
 db = None
-collection = None
 
 if DB_TARGET == "ATLAS":
     try:
         client = MongoClient(MONGO_URI_ATLAS)
-        db = client["json_data_db"]
-        # La collezione verrà scelta dinamicamente in base al country
-        print("✅ Connessione a MongoDB ATLAS inizializzata (Target: ATLAS).")
+        db = client["trusthub"]  # Database richiesto
+        print("✅ Connessione a MongoDB ATLAS inizializzata (DB: trusthub).")
     except Exception as e:
         print(f"❌ Errore di connessione ad Atlas: {e}")
         
 elif DB_TARGET == "LOCAL":
     try:
         client = MongoClient(MONGO_URI_LOCAL)
-        db = client["json_data_db"]
-        print("✅ Connessione a MongoDB LOCALE inizializzata (Target: LOCAL).")
+        db = client["trusthub"]  # Database richiesto
+        print("✅ Connessione a MongoDB LOCALE inizializzata (DB: trusthub).")
     except Exception as e:
         print(f"❌ Errore di connessione a MongoDB Locale: {e}")
         
@@ -63,14 +62,12 @@ allowed_collections = [
     "eInvoiceSaudiArabia", "eInvoiceTurkey", "eInvoiceGermany", 
     "eInvoiceGreek", "eInvoicePoland", "eInvoiceRomanian", "eInvoiceFrance"
 ]
-# Estrae solo i nomi dei paesi (es. "Belgium", "Romanian")
 allowed_countries = [c.replace("eInvoice", "") for c in allowed_collections if c.startswith("eInvoice")]
 
 # ==============================================================================
 # --- FUNZIONI DI SUPPORTO ---
 # ==============================================================================
 def find_key_in_dict(d: dict, target_key: str):
-    """Cerca una chiave in un dizionario annidato e restituisce il valore."""
     if target_key in d:
         return d[target_key]
     for k, v in d.items():
@@ -81,14 +78,19 @@ def find_key_in_dict(d: dict, target_key: str):
     return None
 
 def flatten_dict(d: dict, parent_key: str = '', sep: str = '.') -> dict:
-    """Appiattisce un dizionario annidato in un unico livello."""
+    """
+    Appiattisce il dizionario, ma mantiene solo l'ultima parte della chiave.
+    Es: 'details.payableReceivable' -> 'payableReceivable'
+    """
     items = []
     for k, v in d.items():
         new_key = f"{parent_key}{sep}{k}" if parent_key else k
         if isinstance(v, dict):
             items.extend(flatten_dict(v, new_key, sep=sep).items())
         else:
-            items.append((new_key, v))
+            # Prende solo l'ultima parte dopo il punto
+            final_key = new_key.split(sep)[-1]
+            items.append((final_key, v))
     return dict(items)
 
 # ==============================================================================
@@ -123,35 +125,39 @@ async def inserisci_fattura(
     if not request_id:
         raise HTTPException(status_code=400, detail="requestId errato o assente.")
     
-    # Controllo opzionale sul formato (es. "022-001-001-001-1796326789964-36007")
     if not re.match(r"^\d{3}-\d{3}-\d{3}-\d{3}-\d{13}-\d{5}$", str(request_id)):
-        raise HTTPException(status_code=400, detail="Formato requestId non valido (atteso: XXX-XXX-XXX-XXX-XXXXXXXXXXXXX-XXXXX).")
+        raise HTTPException(status_code=400, detail="Formato requestId non valido.")
 
-    # 3. Validazione payableReceivable (cerca ovunque nel JSON)
+    # 3. Validazione payableReceivable (cerca ovunque)
     payable_val = find_key_in_dict(payload, "payableReceivable")
     if payable_val is None:
-        raise HTTPException(status_code=400, detail="status assente (payableReceivable non trovato nel JSON).")
+        raise HTTPException(status_code=400, detail="status assente (payableReceivable non trovato).")
 
     try:
-        # 4. Appiattimento del JSON
+        # 4. Appiattimento del JSON (solo ultima parte della chiave)
         documento_flat = flatten_dict(payload)
         
         # Aggiunge il country come campo principale
         documento_flat["country"] = country
+
+        # 5. Aggiunta del timestamp corrente (formato ISO 8601 con timezone)
+        # Usa il formato esatto richiesto: YYYY-MM-DDTHH:MM:SS.sss+HH:MM
+        now = datetime.datetime.now(datetime.timezone.utc).astimezone()
+        timestamp_str = now.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + now.strftime("%z")
+        # Inserisce i due punti nel fuso orario (es. +0100 -> +01:00)
+        timestamp_str = timestamp_str[:-2] + ":" + timestamp_str[-2:]
+        documento_flat["timestamp"] = timestamp_str
         
-        # 5. Selezione dinamica della collezione
-        collection_name = f"eInvoice{country}"
-        collection = db[collection_name]
-        
-        # Inserimento
+        # 6. Inserimento nella collezione unica 'anomalie'
+        collection = db["anomalie"]
         result = collection.insert_one(documento_flat)
-        print(f"✅ Documento inserito in {collection_name}. ID: {result.inserted_id}")
+        print(f"✅ Documento inserito in 'anomalie'. ID: {result.inserted_id}")
 
         return {
             "status": "success",
             "message": f"Documento {request_id} elaborato",
             "target": DB_TARGET,
-            "collection": collection_name,
+            "collection": "anomalie",
             "inserted_id": str(result.inserted_id)
         }
 
@@ -171,10 +177,9 @@ async def leggi_fatture(country: str = Path(..., description="Filtra per paese (
         raise HTTPException(status_code=400, detail=f"Country errata. Valori ammessi: {', '.join(allowed_countries)}")
 
     try:
-        collection_name = f"eInvoice{country}"
-        collection = db[collection_name]
-        
-        documenti = list(collection.find().limit(100)) # Limitiamo a 100 per non sovraccaricare
+        # Legge dalla collezione unica 'anomalie' filtrando per country
+        collection = db["anomalie"]
+        documenti = list(collection.find({"country": country}).limit(100))
         
         for doc in documenti:
             doc["_id"] = str(doc["_id"])
@@ -182,7 +187,7 @@ async def leggi_fatture(country: str = Path(..., description="Filtra per paese (
         return {
             "status": "success",
             "target": DB_TARGET,
-            "collection": collection_name,
+            "collection": "anomalie",
             "count": len(documenti),
             "data": documenti
         }
@@ -198,14 +203,10 @@ async def get_countries():
         raise HTTPException(status_code=500, detail="Database non configurato.")
 
     try:
-        # Recupera tutte le collezioni dal database
-        collections_list = db.list_collection_names()
-        
-        # Filtra solo quelle che iniziano con 'eInvoice'
-        invoice_collections = [c for c in collections_list if c.startswith("eInvoice")]
-        
-        # Estrae i nomi dei paesi
-        countries = [c.replace("eInvoice", "") for c in invoice_collections]
+        # Estrae le country uniche dalla collezione 'anomalie'
+        collection = db["anomalie"]
+        countries = collection.distinct("country")
+        countries = [c for c in countries if c is not None]
         
         return {
             "status": "success",
@@ -217,6 +218,34 @@ async def get_countries():
         raise HTTPException(status_code=500, detail=f"Errore durante l'estrazione: {str(e)}")
 
 # ==============================================================================
+# --- ENDPOINT GET: CONTEAGGIO DOCUMENTI PER COUNTRY ---
+# ==============================================================================
+@app.get("/countries/count")
+async def get_countries_count():
+    if db is None:
+        raise HTTPException(status_code=500, detail="Database non configurato.")
+
+    try:
+        collection = db["anomalie"]
+        pipeline = [
+            {"$group": {"_id": "$country", "count": {"$sum": 1}}},
+            {"$sort": {"count": -1}}
+        ]
+        risultati = list(collection.aggregate(pipeline))
+        
+        counts = {r["_id"]: r["count"] for r in risultati if r["_id"] is not None}
+        total_docs = sum(counts.values())
+
+        return {
+            "status": "success",
+            "target": DB_TARGET,
+            "total_documents": total_docs,
+            "counts_by_country": counts
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Errore durante il conteggio: {str(e)}")
+
+# ==============================================================================
 # --- ENDPOINT GET: GRAFICO A TORTA O BARRE (COUNTRY + STATUS) ---
 # ==============================================================================
 @app.get("/grafico")
@@ -225,35 +254,19 @@ async def get_grafico():
         raise HTTPException(status_code=500, detail="Database non configurato.")
 
     try:
-        # Aggrega i dati da tutte le collezioni eInvoice*
+        collection = db["anomalie"]
         pipeline = [
             {"$group": {"_id": {"country": "$country", "status": "$status"}, "count": {"$sum": 1}}},
             {"$sort": {"count": -1}}
         ]
-        
-        # Esegue l'aggregazione su tutte le collezioni (usando $unionWith se necessario, ma qui semplifichiamo)
-        # Per semplicità, iteriamo su tutte le collezioni eInvoice* e sommiamo i risultati
-        collections_list = db.list_collection_names()
-        invoice_collections = [c for c in collections_list if c.startswith("eInvoice")]
-        
-        risultati = []
-        for coll_name in invoice_collections:
-            coll = db[coll_name]
-            risultati.extend(list(coll.aggregate(pipeline)))
+        risultati = list(collection.aggregate(pipeline))
 
         if not risultati:
             raise HTTPException(status_code=404, detail="Nessun dato trovato per generare il grafico.")
 
-        # Raggruppa i risultati combinati (se lo stesso paese/status appare in più collezioni)
-        combined_counts = {}
-        for r in risultati:
-            key = (r['_id']['country'], r['_id']['status'])
-            combined_counts[key] = combined_counts.get(key, 0) + r['count']
-            
-        labels = [f"{k[0]} - {k[1]}" for k in combined_counts.keys()]
-        sizes = list(combined_counts.values())
+        labels = [f"{r['_id']['country']} - {r['_id']['status']}" for r in risultati if r['_id']['country'] and r['_id']['status']]
+        sizes = [r["count"] for r in risultati if r['_id']['country'] and r['_id']['status']]
 
-        # Crea il grafico
         plt.figure(figsize=(10, 6))
         if len(labels) <= 10:
             plt.pie(sizes, labels=labels, autopct='%1.1f%%', startangle=140, colors=plt.cm.Paired.colors)
