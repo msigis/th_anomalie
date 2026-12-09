@@ -1,7 +1,9 @@
 from fastapi import FastAPI
 from contextlib import asynccontextmanager
 from database import db
-from routers import anomalie, stats, email
+from routers.anomalie import router as anomalie_router
+from routers.stats import router as stats_router
+from routers.email import router as email_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -26,9 +28,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 # Collega i router
-app.include_router(anomalie.router, tags=["Anomalie"])
-app.include_router(stats.router, tags=["Statistiche"])
-app.include_router(email.router, tags=["Email"])
+app.include_router(anomalie_router, tags=["Anomalie"])
+app.include_router(stats_router, tags=["Statistiche"])
+app.include_router(email_router, tags=["Email"])
 
 if __name__ == "__main__":
     import uvicorn
