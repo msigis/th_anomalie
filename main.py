@@ -271,48 +271,45 @@ def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafi
     def to_base64(data: bytes) -> str:
         return base64.b64encode(data).decode('utf-8')
 
-    # 2. Converti i grafici in Base64 per inserirli nell'HTML
-    img_mensile_b64 = to_base64(grafico_mensile)
-    img_giornaliero_b64 = to_base64(grafico_giornaliero)
-
-    # 3. Corpo HTML migliorato con immagini inline
+    # 2. Corpo HTML elegante (senza immagini inline)
     html_content = f"""
     <html>
-    <body style="font-family: Arial, sans-serif; color: #333; max-width: 600px; margin: auto;">
-        <h2 style="color: #2c3e50;">Report Anomalie - {country}</h2>
-        <p>{config['body']}</p>
-        
-        <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
-            <tr>
-                <td style="padding: 5px; font-weight: bold;">Country:</td>
-                <td style="padding: 5px;">{country}</td>
-            </tr>
-            <tr>
-                <td style="padding: 5px; font-weight: bold;">Periodo Mensile:</td>
-                <td style="padding: 5px;">{mese}</td>
-            </tr>
-            <tr>
-                <td style="padding: 5px; font-weight: bold;">Periodo Giornaliero:</td>
-                <td style="padding: 5px;">{giorno}</td>
-            </tr>
-        </table>
+    <body style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #333; max-width: 600px; margin: auto; background-color: #f9f9f9; padding: 20px;">
+        <div style="background-color: #ffffff; padding: 30px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.05);">
+            <h2 style="color: #2c3e50; margin-top: 0; border-bottom: 2px solid #3498db; padding-bottom: 10px;">Report Anomalie - {country}</h2>
+            <p style="font-size: 16px;">{config['body']}</p>
+            
+            <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 15px;">
+                <tr>
+                    <td style="padding: 8px 0; font-weight: bold; color: #555;">Country:</td>
+                    <td style="padding: 8px 0;">{country}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px 0; font-weight: bold; color: #555;">Periodo Mensile:</td>
+                    <td style="padding: 8px 0;">{mese}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px 0; font-weight: bold; color: #555;">Periodo Giornaliero:</td>
+                    <td style="padding: 8px 0;">{giorno}</td>
+                </tr>
+            </table>
 
-        <hr style="border: 1px solid #eee;">
-
-        <h3 style="color: #2c3e50;">Grafico Mensile</h3>
-        <img src="data:image/png;base64,{img_mensile_b64}" alt="Grafico Mensile" style="max-width: 100%; border: 1px solid #ddd; border-radius: 5px;">
-
-        <h3 style="color: #2c3e50;">Grafico Giornaliero</h3>
-        <img src="data:image/png;base64,{img_giornaliero_b64}" alt="Grafico Giornaliero" style="max-width: 100%; border: 1px solid #ddd; border-radius: 5px;">
-
-        <hr style="border: 1px solid #eee;">
-        <p style="font-size: 12px; color: #777;">In allegato trovi il file ZIP contenente il JSON con i dettagli di oggi.</p>
+            <h3 style="color: #2c3e50; margin-top: 30px;">📎 Allegati</h3>
+            <p style="font-size: 15px;">In questa email trovi i seguenti file:</p>
+            <ul style="font-size: 15px; line-height: 1.6;">
+                <li><strong>grafico_mensile_{country}.png</strong> - Il grafico a torta delle anomalie del mese.</li>
+                <li><strong>grafico_giornaliero_{country}.png</strong> - Il grafico a torta delle anomalie di oggi.</li>
+                <li><strong>anomalie_{country}_{giorno}.zip</strong> - L'archivio contenente il file JSON con i dettagli di oggi.</li>
+            </ul>
+            
+            <hr style="border: 1px solid #eee; margin: 30px 0;">
+            <p style="font-size: 12px; color: #999; text-align: center;">Email generata automaticamente dal sistema TrustHub.</p>
+        </div>
     </body>
     </html>
     """
 
-    # 4. Payload per l'API di Brevo
-    # NOTA: Ora gli unici allegati sono lo ZIP. I grafici sono nell'HTML.
+    # 3. Payload per l'API di Brevo (grafici e zip sono tutti allegati)
     payload = {
         "sender": {
             "name": "TrustHub Report",
@@ -323,13 +320,21 @@ def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafi
         "htmlContent": html_content,
         "attachment": [
             {
+                "content": to_base64(grafico_mensile),
+                "name": f"grafico_mensile_{country}.png"
+            },
+            {
+                "content": to_base64(grafico_giornaliero),
+                "name": f"grafico_giornaliero_{country}.png"
+            },
+            {
                 "content": to_base64(zip_bytes),
                 "name": f"anomalie_{country}_{giorno}.zip"
             }
         ]
     }
 
-    # 5. Chiamata HTTP all'API di Brevo
+    # 4. Chiamata HTTP all'API di Brevo
     headers = {
         "accept": "application/json",
         "content-type": "application/json",
@@ -344,7 +349,7 @@ def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafi
             print(f"❌ Errore invio email per {country}: {response.status_code} - {response.text}")
     except Exception as e:
         print(f"❌ Errore di rete durante l'invio per {country}: {e}")
-        
+              
                
 @app.post("/invia-grafici")
 async def invia_grafici(background_tasks: BackgroundTasks):
