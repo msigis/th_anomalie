@@ -254,8 +254,8 @@ async def create_email_config(config: EmailConfig):
 def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafico_giornaliero: bytes, json_bytes: bytes, mese: str, giorno: str):
     SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
     SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
-    SMTP_USER = os.getenv("SMTP_USER", "")
-    SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+    SMTP_USER = os.getenv("SMTP_USER", "gianmarco.sigismondi@gmail.com")
+    SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "dswa wdxv oqkl doyx")
     
     if not SMTP_USER or not SMTP_PASSWORD:
         print(f"⚠️ SMTP non configurato. Simulo invio email per {country} a {config['to']}")
