@@ -14,6 +14,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import httpx
 import base64
+import zipfile
 
 # ==============================================================================
 # --- SCELTA DEL DATABASE DI DESTINAZIONE ---
@@ -254,11 +255,18 @@ def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafi
         print(f"⚠️ BREVO_API_KEY non configurata. Simulo invio email per {country} a {config['to']}")
         return
 
-    # L'API di Brevo richiede gli allegati in formato Base64
+    # 1. Crea lo ZIP in memoria con dentro il file JSON
+    zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
+        zip_file.writestr(f"anomalie_{country}_{giorno}.json", json_bytes)
+    zip_buffer.seek(0)
+    zip_bytes = zip_buffer.getvalue()
+
+    # 2. Funzione per convertire in Base64
     def to_base64(data: bytes) -> str:
         return base64.b64encode(data).decode('utf-8')
 
-    # Prepariamo gli allegati (grafici e JSON)
+    # 3. Prepara gli allegati (grafici in PNG e JSON in ZIP)
     allegati = [
         {
             "content": to_base64(grafico_mensile),
@@ -269,12 +277,12 @@ def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafi
             "name": f"grafico_giornaliero_{country}.png"
         },
         {
-            "content": to_base64(json_bytes),
-            "name": f"anomalie_{country}_{giorno}.json"
+            "content": to_base64(zip_bytes),           # Contenuto dello ZIP
+            "name": f"anomalie_{country}_{giorno}.zip" # Nome file .zip
         }
     ]
 
-    # Corpo HTML dell'email (con le immagini inline)
+    # 4. Corpo HTML dell'email (con le immagini inline)
     html_content = f"""
     <html>
     <body>
@@ -289,12 +297,12 @@ def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafi
         <h3>Grafico Giornaliero</h3>
         <img src="cid:grafico_giornaliero_{country}" alt="Grafico Giornaliero" style="max-width: 100%;">
         
-        <p>In allegato trovi il file JSON con i dettagli di oggi.</p>
+        <p>In allegato trovi il file ZIP contenente il JSON con i dettagli di oggi.</p>
     </body>
     </html>
     """
 
-    # Payload per l'API di Brevo
+    # 5. Payload per l'API di Brevo
     payload = {
         "sender": {
             "name": "TrustHub Report",
@@ -306,7 +314,7 @@ def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafi
         "attachment": allegati
     }
 
-    # Chiamata HTTP all'API di Brevo
+    # 6. Chiamata HTTP all'API di Brevo
     headers = {
         "accept": "application/json",
         "content-type": "application/json",
@@ -321,7 +329,7 @@ def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafi
             print(f"❌ Errore invio email per {country}: {response.status_code} - {response.text}")
     except Exception as e:
         print(f"❌ Errore di rete durante l'invio per {country}: {e}")
-
+        
 @app.post("/invia-grafici")
 async def invia_grafici(background_tasks: BackgroundTasks):
     if db is None:
