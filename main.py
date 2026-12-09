@@ -5,18 +5,16 @@ from fastapi.responses import StreamingResponse
 import os
 import uvicorn
 import io
+import re
+import matplotlib
+matplotlib.use('Agg')  # Backend non interattivo obbligatorio per Render
 import matplotlib.pyplot as plt
-
 
 app = FastAPI()
 
 # ==============================================================================
 # --- SCELTA DEL DATABASE DI DESTINAZIONE ---
 # ==============================================================================
-# Imposta questa variabile per scegliere dove scrivere:
-#   "ATLAS"  -> scrive solo su MongoDB Atlas (Cloud)
-#   "LOCAL"  -> scrive solo sul MongoDB Locale (Docker)
-# Puoi anche sovrascriverla tramite variabile d'ambiente su Render.
 DB_TARGET = os.getenv("DB_TARGET", "ATLAS").upper()
 
 # ==============================================================================
@@ -34,13 +32,14 @@ MONGO_URI_LOCAL = os.getenv(
 
 # --- Inizializzazione Client in base alla scelta ---
 client = None
+db = None
 collection = None
 
 if DB_TARGET == "ATLAS":
     try:
         client = MongoClient(MONGO_URI_ATLAS)
         db = client["json_data_db"]
-        collection = db["documenti_generici"]
+        # La collezione verrà scelta dinamicamente in base al country
         print("✅ Connessione a MongoDB ATLAS inizializzata (Target: ATLAS).")
     except Exception as e:
         print(f"❌ Errore di connessione ad Atlas: {e}")
@@ -49,13 +48,48 @@ elif DB_TARGET == "LOCAL":
     try:
         client = MongoClient(MONGO_URI_LOCAL)
         db = client["json_data_db"]
-        collection = db["documenti_generici"]
         print("✅ Connessione a MongoDB LOCALE inizializzata (Target: LOCAL).")
     except Exception as e:
         print(f"❌ Errore di connessione a MongoDB Locale: {e}")
         
 else:
     print(f"⚠️ ATTENZIONE: DB_TARGET='{DB_TARGET}' non valido. Usa 'ATLAS' o 'LOCAL'.")
+
+# ==============================================================================
+# --- LISTA DELLE COUNTRY AMMESSE ---
+# ==============================================================================
+allowed_collections = [
+    "eInvoiceBelgium", "eInvoiceMalaysia", 
+    "eInvoiceSaudiArabia", "eInvoiceTurkey", "eInvoiceGermany", 
+    "eInvoiceGreek", "eInvoicePoland", "eInvoiceRomanian", "eInvoiceFrance"
+]
+# Estrae solo i nomi dei paesi (es. "Belgium", "Romanian")
+allowed_countries = [c.replace("eInvoice", "") for c in allowed_collections if c.startswith("eInvoice")]
+
+# ==============================================================================
+# --- FUNZIONI DI SUPPORTO ---
+# ==============================================================================
+def find_key_in_dict(d: dict, target_key: str):
+    """Cerca una chiave in un dizionario annidato e restituisce il valore."""
+    if target_key in d:
+        return d[target_key]
+    for k, v in d.items():
+        if isinstance(v, dict):
+            result = find_key_in_dict(v, target_key)
+            if result is not None:
+                return result
+    return None
+
+def flatten_dict(d: dict, parent_key: str = '', sep: str = '.') -> dict:
+    """Appiattisce un dizionario annidato in un unico livello."""
+    items = []
+    for k, v in d.items():
+        new_key = f"{parent_key}{sep}{k}" if parent_key else k
+        if isinstance(v, dict):
+            items.extend(flatten_dict(v, new_key, sep=sep).items())
+        else:
+            items.append((new_key, v))
+    return dict(items)
 
 # ==============================================================================
 # --- MODELLO PYDANTIC ---
@@ -71,92 +105,107 @@ class InvoicePayload(BaseModel):
 # ==============================================================================
 @app.post("/inserisci/{country}")
 async def inserisci_fattura(
-    country: str = Path(..., description="Il paese di provenienza (es. IT, BE, US)"),
-    payload: InvoicePayload = Body(...)
+    country: str = Path(..., description="Il paese di provenienza (es. Belgium, Romanian)"),
+    payload: dict = Body(...)
 ):
-    if collection is None:
+    if db is None:
         raise HTTPException(status_code=500, detail="Database non configurato o non raggiungibile.")
 
+    # 1. Validazione del Country
+    if country not in allowed_countries:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Country errata. Valori ammessi: {', '.join(allowed_countries)}"
+        )
+
+    # 2. Validazione requestId alla radice
+    request_id = payload.get("requestId")
+    if not request_id:
+        raise HTTPException(status_code=400, detail="requestId errato o assente.")
+    
+    # Controllo opzionale sul formato (es. "022-001-001-001-1796326789964-36007")
+    if not re.match(r"^\d{3}-\d{3}-\d{3}-\d{3}-\d{13}-\d{5}$", str(request_id)):
+        raise HTTPException(status_code=400, detail="Formato requestId non valido (atteso: XXX-XXX-XXX-XXX-XXXXXXXXXXXXX-XXXXX).")
+
+    # 3. Validazione payableReceivable (cerca ovunque nel JSON)
+    payable_val = find_key_in_dict(payload, "payableReceivable")
+    if payable_val is None:
+        raise HTTPException(status_code=400, detail="status assente (payableReceivable non trovato nel JSON).")
+
     try:
-        # Prepara il documento
-        documento = payload.model_dump()
-        documento["country"] = country
+        # 4. Appiattimento del JSON
+        documento_flat = flatten_dict(payload)
         
-        # Inserimento sul database scelto
-        result = collection.insert_one(documento)
-        print(f"✅ Documento inserito su {DB_TARGET}. ID: {result.inserted_id}")
+        # Aggiunge il country come campo principale
+        documento_flat["country"] = country
+        
+        # 5. Selezione dinamica della collezione
+        collection_name = f"eInvoice{country}"
+        collection = db[collection_name]
+        
+        # Inserimento
+        result = collection.insert_one(documento_flat)
+        print(f"✅ Documento inserito in {collection_name}. ID: {result.inserted_id}")
 
         return {
             "status": "success",
-            "message": f"Documento {payload.requestId} elaborato",
+            "message": f"Documento {request_id} elaborato",
             "target": DB_TARGET,
+            "collection": collection_name,
             "inserted_id": str(result.inserted_id)
         }
 
     except Exception as e:
-        print(f"❌ Errore inserimento su {DB_TARGET}: {e}")
+        print(f"❌ Errore inserimento: {e}")
         raise HTTPException(status_code=500, detail=f"Errore generico: {str(e)}")
 
 # ==============================================================================
 # --- ENDPOINT DI LETTURA (GET) ---
 # ==============================================================================
 @app.get("/leggi/{country}")
-async def leggi_fatture(country: str = Path(..., description="Filtra per paese (es. BE)")):
-    """
-    Restituisce tutti i documenti presenti nel database scelto, filtrati per country.
-    """
-    if collection is None:
-        raise HTTPException(status_code=500, detail="Database non configurato o non raggiungibile.")
+async def leggi_fatture(country: str = Path(..., description="Filtra per paese (es. Belgium)")):
+    if db is None:
+        raise HTTPException(status_code=500, detail="Database non configurato.")
+
+    if country not in allowed_countries:
+        raise HTTPException(status_code=400, detail=f"Country errata. Valori ammessi: {', '.join(allowed_countries)}")
 
     try:
-        # Cerca tutti i documenti che hanno il campo "country" uguale a quello passato
-        # Usiamo list() per convertire il cursore in una lista
-        documenti = list(collection.find({"country": country}))
+        collection_name = f"eInvoice{country}"
+        collection = db[collection_name]
         
-        # Convertiamo l'ObjectId in stringa per poterlo restituire come JSON
+        documenti = list(collection.find().limit(100)) # Limitiamo a 100 per non sovraccaricare
+        
         for doc in documenti:
             doc["_id"] = str(doc["_id"])
             
         return {
             "status": "success",
             "target": DB_TARGET,
+            "collection": collection_name,
             "count": len(documenti),
             "data": documenti
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Errore durante la lettura: {str(e)}")
 
-# (Opzionale) Endpoint per leggere TUTTI i documenti senza filtro
-@app.get("/leggi_tutti")
-async def leggi_tutti():
-    if collection is None:
-        raise HTTPException(status_code=500, detail="Database non configurato.")
-    try:
-        documenti = list(collection.find().limit(50)) # Limitiamo a 50 per non sovraccaricare
-        for doc in documenti:
-            doc["_id"] = str(doc["_id"])
-        return {"count": len(documenti), "data": documenti}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-    
-    
-    # ==============================================================================
+# ==============================================================================
 # --- ENDPOINT GET: LISTA DELLE COUNTRY UNICHE ---
 # ==============================================================================
 @app.get("/countries")
 async def get_countries():
-    """
-    Restituisce una lista di tutte le country uniche presenti nel database.
-    """
-    if collection is None:
-        raise HTTPException(status_code=500, detail="Database non configurato o non raggiungibile.")
+    if db is None:
+        raise HTTPException(status_code=500, detail="Database non configurato.")
 
     try:
-        # 'distinct' è un'operazione nativa di MongoDB che estrae i valori unici di un campo
-        countries = collection.distinct("country")
+        # Recupera tutte le collezioni dal database
+        collections_list = db.list_collection_names()
         
-        # Rimuoviamo eventuali valori None (se qualche documento non aveva il campo country)
-        countries = [c for c in countries if c is not None]
+        # Filtra solo quelle che iniziano con 'eInvoice'
+        invoice_collections = [c for c in collections_list if c.startswith("eInvoice")]
+        
+        # Estrae i nomi dei paesi
+        countries = [c.replace("eInvoice", "") for c in invoice_collections]
         
         return {
             "status": "success",
@@ -166,67 +215,58 @@ async def get_countries():
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Errore durante l'estrazione: {str(e)}")
-    
-    # ==============================================================================
-# --- ENDPOINT GET: GRAFICO A TORTA PER COUNTRY E STATUS ---
-# ==============================================================================
-import io
-import matplotlib
-matplotlib.use('Agg')  # Backend non interattivo obbligatorio per Render
-import matplotlib.pyplot as plt
-from fastapi.responses import StreamingResponse
 
 # ==============================================================================
 # --- ENDPOINT GET: GRAFICO A TORTA O BARRE (COUNTRY + STATUS) ---
 # ==============================================================================
 @app.get("/grafico")
 async def get_grafico():
-    """
-    Genera un grafico basato sui documenti nel database.
-    Raggruppa i dati per 'country' e 'status'.
-    Se le combinazioni sono <= 10, usa una torta; altrimenti usa barre orizzontali.
-    """
-    if collection is None:
+    if db is None:
         raise HTTPException(status_code=500, detail="Database non configurato.")
 
     try:
-        # 1. Aggregazione MongoDB: raggruppa per country e status
+        # Aggrega i dati da tutte le collezioni eInvoice*
         pipeline = [
-            {
-                "$group": {
-                    "_id": {"country": "$country", "status": "$status"}, 
-                    "count": {"$sum": 1}
-                }
-            },
-            {"$sort": {"count": -1}}  # Ordina dalla combinazione più frequente
+            {"$group": {"_id": {"country": "$country", "status": "$status"}, "count": {"$sum": 1}}},
+            {"$sort": {"count": -1}}
         ]
-        risultati = list(collection.aggregate(pipeline))
+        
+        # Esegue l'aggregazione su tutte le collezioni (usando $unionWith se necessario, ma qui semplifichiamo)
+        # Per semplicità, iteriamo su tutte le collezioni eInvoice* e sommiamo i risultati
+        collections_list = db.list_collection_names()
+        invoice_collections = [c for c in collections_list if c.startswith("eInvoice")]
+        
+        risultati = []
+        for coll_name in invoice_collections:
+            coll = db[coll_name]
+            risultati.extend(list(coll.aggregate(pipeline)))
 
         if not risultati:
             raise HTTPException(status_code=404, detail="Nessun dato trovato per generare il grafico.")
 
-        # 2. Prepara etichette e valori
-        labels = [f"{r['_id']['country']} - {r['_id']['status']}" for r in risultati]
-        sizes = [r["count"] for r in risultati]
+        # Raggruppa i risultati combinati (se lo stesso paese/status appare in più collezioni)
+        combined_counts = {}
+        for r in risultati:
+            key = (r['_id']['country'], r['_id']['status'])
+            combined_counts[key] = combined_counts.get(key, 0) + r['count']
+            
+        labels = [f"{k[0]} - {k[1]}" for k in combined_counts.keys()]
+        sizes = list(combined_counts.values())
 
-        # 3. Crea il grafico (Torta se <= 10, altrimenti Barre)
+        # Crea il grafico
         plt.figure(figsize=(10, 6))
-        
         if len(labels) <= 10:
-            # Grafico a torta
             plt.pie(sizes, labels=labels, autopct='%1.1f%%', startangle=140, colors=plt.cm.Paired.colors)
             plt.title(f"Distribuzione per Country e Status (Target: {DB_TARGET})")
             plt.axis('equal')
         else:
-            # Grafico a barre orizzontali (più leggibile per molte categorie)
             plt.barh(labels, sizes, color=plt.cm.Paired.colors)
             plt.xlabel("Numero di documenti")
             plt.title(f"Distribuzione per Country e Status (Target: {DB_TARGET})")
-            plt.gca().invert_yaxis() # Mette la barra più lunga in alto
+            plt.gca().invert_yaxis()
 
-        plt.tight_layout() # Evita che le etichette vengano tagliate
+        plt.tight_layout()
 
-        # 4. Salva in memoria e restituisci
         buf = io.BytesIO()
         plt.savefig(buf, format='png', bbox_inches='tight', dpi=100)
         buf.seek(0)
@@ -236,8 +276,7 @@ async def get_grafico():
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Errore durante la generazione del grafico: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Errore durante la generazione del grafico: {str(e)}")
-    
+
 # ==============================================================================
 # --- CONFIGURAZIONE AVVIO ---
 # ==============================================================================
