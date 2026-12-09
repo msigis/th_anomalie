@@ -12,12 +12,8 @@ import datetime
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-import smtplib
-import ssl
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
-from email.mime.image import MIMEImage
-from email.mime.application import MIMEApplication
+import httpx
+import base64
 
 # ==============================================================================
 # --- SCELTA DEL DATABASE DI DESTINAZIONE ---
@@ -249,25 +245,37 @@ async def create_email_config(config: EmailConfig):
     except Exception as e: raise HTTPException(status_code=500, detail=str(e))
 
 # ==============================================================================
-# --- INVIO EMAIL CON GRAFICI E ALLEGATI ---
+# --- INVIO EMAIL CON GRAFICI E ALLEGATI (TRAMITE BREVO) ---
 # ==============================================================================
 def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafico_giornaliero: bytes, json_bytes: bytes, mese: str, giorno: str):
-    SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
-    SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
-    SMTP_USER = os.getenv("SMTP_USER", "gianmarco.sigismondi@gmail.com")
-    SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "dswawdxvoqkldoyx")
+    BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
     
-    if not SMTP_USER or not SMTP_PASSWORD:
-        print(f"⚠️ SMTP non configurato. Simulo invio email per {country} a {config['to']}")
+    if not BREVO_API_KEY:
+        print(f"⚠️ BREVO_API_KEY non configurata. Simulo invio email per {country} a {config['to']}")
         return
 
-    msg = MIMEMultipart("mixed") # 'mixed' permette di avere allegati veri
-    msg["Subject"] = f"{config['subject']} - {country} ({mese})"
-    msg["From"] = SMTP_USER
-    msg["To"] = ", ".join(config["to"])
-    
-    # Corpo HTML con le due immagini inline
-    html_body = f"""
+    # L'API di Brevo richiede gli allegati in formato Base64
+    def to_base64(data: bytes) -> str:
+        return base64.b64encode(data).decode('utf-8')
+
+    # Prepariamo gli allegati (grafici e JSON)
+    allegati = [
+        {
+            "content": to_base64(grafico_mensile),
+            "name": f"grafico_mensile_{country}.png"
+        },
+        {
+            "content": to_base64(grafico_giornaliero),
+            "name": f"grafico_giornaliero_{country}.png"
+        },
+        {
+            "content": to_base64(json_bytes),
+            "name": f"anomalie_{country}_{giorno}.json"
+        }
+    ]
+
+    # Corpo HTML dell'email (con le immagini inline)
+    html_content = f"""
     <html>
     <body>
         <p>{config['body']}</p>
@@ -276,49 +284,43 @@ def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafi
         <p><strong>Periodo Giornaliero:</strong> {giorno}</p>
         
         <h3>Grafico Mensile</h3>
-        <img src="cid:grafico_mensile_{country}" alt="Grafico Mensile {country}" style="max-width: 100%;">
+        <img src="cid:grafico_mensile_{country}" alt="Grafico Mensile" style="max-width: 100%;">
         
         <h3>Grafico Giornaliero</h3>
-        <img src="cid:grafico_giornaliero_{country}" alt="Grafico Giornaliero {country}" style="max-width: 100%;">
+        <img src="cid:grafico_giornaliero_{country}" alt="Grafico Giornaliero" style="max-width: 100%;">
         
         <p>In allegato trovi il file JSON con i dettagli di oggi.</p>
     </body>
     </html>
     """
-    
-    # Creiamo una parte "related" per le immagini inline
-    msg_related = MIMEMultipart("related")
-    msg_related.attach(MIMEText(html_body, "html", "utf-8"))
-    
-    # Allega immagine mensile
-    img_mese = MIMEImage(grafico_mensile)
-    img_mese.add_header('Content-ID', f'<grafico_mensile_{country}>')
-    img_mese.add_header('Content-Disposition', 'inline', filename=f'grafico_mensile_{country}.png')
-    msg_related.attach(img_mese)
-    
-    # Allega immagine giornaliera
-    img_giorno = MIMEImage(grafico_giornaliero)
-    img_giorno.add_header('Content-ID', f'<grafico_giornaliero_{country}>')
-    img_giorno.add_header('Content-Disposition', 'inline', filename=f'grafico_giornaliero_{country}.png')
-    msg_related.attach(img_giorno)
-    
-    # Aggiungi la parte related al messaggio principale
-    msg.attach(msg_related)
-    
-    # Allega il file JSON come vero allegato
-    json_part = MIMEApplication(json_bytes, _subtype="json")
-    json_part.add_header('Content-Disposition', 'attachment', filename=f'anomalie_{country}_{giorno}.json')
-    msg.attach(json_part)
-    
+
+    # Payload per l'API di Brevo
+    payload = {
+        "sender": {
+            "name": "TrustHub Report",
+            "email": config["email"]  # Deve essere l'email verificata su Brevo
+        },
+        "to": [{"email": email} for email in config["to"]],
+        "subject": f"{config['subject']} - {country} ({mese})",
+        "htmlContent": html_content,
+        "attachment": allegati
+    }
+
+    # Chiamata HTTP all'API di Brevo
+    headers = {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "api-key": BREVO_API_KEY
+    }
+
     try:
-        context = ssl.create_default_context()
-        with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
-            server.starttls(context=context)
-            server.login(SMTP_USER, SMTP_PASSWORD)
-            server.send_message(msg)
-        print(f"✅ Email inviata per {country} a {config['to']}")
+        response = httpx.post("https://api.brevo.com/v3/smtp/email", json=payload, headers=headers)
+        if response.status_code == 201:
+            print(f"✅ Email inviata per {country} a {config['to']}")
+        else:
+            print(f"❌ Errore invio email per {country}: {response.status_code} - {response.text}")
     except Exception as e:
-        print(f"❌ Errore invio email per {country}: {e}")
+        print(f"❌ Errore di rete durante l'invio per {country}: {e}")
 
 @app.post("/invia-grafici")
 async def invia_grafici(background_tasks: BackgroundTasks):
@@ -356,13 +358,13 @@ async def invia_grafici(background_tasks: BackgroundTasks):
                 # Estraiamo i documenti JSON completi di oggi
                 documenti_giorno = list(db["anomalie"].find({"country": country, "timestamp": {"$regex": regex_giorno}}))
                 for doc in documenti_giorno:
-                    doc["_id"] = str(doc["_id"]) # Serializzabile
+                    doc["_id"] = str(doc["_id"])
                 
                 if not risultati_mese and not risultati_giorno:
                     print(f"⚠️ Nessun dato per {country} nel mese o nel giorno. Salto.")
                     continue
                 
-                # Genera Grafico Mensile (se ci sono dati)
+                # Genera Grafico Mensile
                 grafico_mensile_bytes = b""
                 if risultati_mese:
                     labels_m = [r["_id"] for r in risultati_mese]
@@ -376,7 +378,7 @@ async def invia_grafici(background_tasks: BackgroundTasks):
                     grafico_mensile_bytes = buf.getvalue()
                     plt.close()
                 
-                # Genera Grafico Giornaliero (se ci sono dati)
+                # Genera Grafico Giornaliero
                 grafico_giornaliero_bytes = b""
                 if risultati_giorno:
                     labels_g = [r["_id"] for r in risultati_giorno]
