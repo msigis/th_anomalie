@@ -248,6 +248,12 @@ async def create_email_config(config: EmailConfig):
 # ==============================================================================
 # --- INVIO EMAIL CON GRAFICI E ALLEGATI (TRAMITE BREVO) ---
 # ==============================================================================
+import base64
+import zipfile
+import io
+import os
+import httpx
+
 def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafico_giornaliero: bytes, json_bytes: bytes, mese: str, giorno: str):
     BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
     
@@ -262,59 +268,68 @@ def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafi
     zip_buffer.seek(0)
     zip_bytes = zip_buffer.getvalue()
 
-    # 2. Funzione per convertire in Base64
     def to_base64(data: bytes) -> str:
         return base64.b64encode(data).decode('utf-8')
 
-    # 3. Prepara gli allegati (grafici in PNG e JSON in ZIP)
-    allegati = [
-        {
-            "content": to_base64(grafico_mensile),
-            "name": f"grafico_mensile_{country}.png"
-        },
-        {
-            "content": to_base64(grafico_giornaliero),
-            "name": f"grafico_giornaliero_{country}.png"
-        },
-        {
-            "content": to_base64(zip_bytes),           # Contenuto dello ZIP
-            "name": f"anomalie_{country}_{giorno}.zip" # Nome file .zip
-        }
-    ]
+    # 2. Converti i grafici in Base64 per inserirli nell'HTML
+    img_mensile_b64 = to_base64(grafico_mensile)
+    img_giornaliero_b64 = to_base64(grafico_giornaliero)
 
-    # 4. Corpo HTML dell'email (con le immagini inline)
+    # 3. Corpo HTML migliorato con immagini inline
     html_content = f"""
     <html>
-    <body>
+    <body style="font-family: Arial, sans-serif; color: #333; max-width: 600px; margin: auto;">
+        <h2 style="color: #2c3e50;">Report Anomalie - {country}</h2>
         <p>{config['body']}</p>
-        <p><strong>Country:</strong> {country}</p>
-        <p><strong>Periodo Mensile:</strong> {mese}</p>
-        <p><strong>Periodo Giornaliero:</strong> {giorno}</p>
         
-        <h3>Grafico Mensile</h3>
-        <img src="cid:grafico_mensile_{country}" alt="Grafico Mensile" style="max-width: 100%;">
-        
-        <h3>Grafico Giornaliero</h3>
-        <img src="cid:grafico_giornaliero_{country}" alt="Grafico Giornaliero" style="max-width: 100%;">
-        
-        <p>In allegato trovi il file ZIP contenente il JSON con i dettagli di oggi.</p>
+        <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
+            <tr>
+                <td style="padding: 5px; font-weight: bold;">Country:</td>
+                <td style="padding: 5px;">{country}</td>
+            </tr>
+            <tr>
+                <td style="padding: 5px; font-weight: bold;">Periodo Mensile:</td>
+                <td style="padding: 5px;">{mese}</td>
+            </tr>
+            <tr>
+                <td style="padding: 5px; font-weight: bold;">Periodo Giornaliero:</td>
+                <td style="padding: 5px;">{giorno}</td>
+            </tr>
+        </table>
+
+        <hr style="border: 1px solid #eee;">
+
+        <h3 style="color: #2c3e50;">Grafico Mensile</h3>
+        <img src="data:image/png;base64,{img_mensile_b64}" alt="Grafico Mensile" style="max-width: 100%; border: 1px solid #ddd; border-radius: 5px;">
+
+        <h3 style="color: #2c3e50;">Grafico Giornaliero</h3>
+        <img src="data:image/png;base64,{img_giornaliero_b64}" alt="Grafico Giornaliero" style="max-width: 100%; border: 1px solid #ddd; border-radius: 5px;">
+
+        <hr style="border: 1px solid #eee;">
+        <p style="font-size: 12px; color: #777;">In allegato trovi il file ZIP contenente il JSON con i dettagli di oggi.</p>
     </body>
     </html>
     """
 
-    # 5. Payload per l'API di Brevo
+    # 4. Payload per l'API di Brevo
+    # NOTA: Ora gli unici allegati sono lo ZIP. I grafici sono nell'HTML.
     payload = {
         "sender": {
             "name": "TrustHub Report",
-            "email": config["email"]  # Deve essere l'email verificata su Brevo
+            "email": config["email"]
         },
         "to": [{"email": email} for email in config["to"]],
         "subject": f"{config['subject']} - {country} ({mese})",
         "htmlContent": html_content,
-        "attachment": allegati
+        "attachment": [
+            {
+                "content": to_base64(zip_bytes),
+                "name": f"anomalie_{country}_{giorno}.zip"
+            }
+        ]
     }
 
-    # 6. Chiamata HTTP all'API di Brevo
+    # 5. Chiamata HTTP all'API di Brevo
     headers = {
         "accept": "application/json",
         "content-type": "application/json",
@@ -330,6 +345,7 @@ def invia_email_report(config: dict, country: str, grafico_mensile: bytes, grafi
     except Exception as e:
         print(f"❌ Errore di rete durante l'invio per {country}: {e}")
         
+               
 @app.post("/invia-grafici")
 async def invia_grafici(background_tasks: BackgroundTasks):
     if db is None:
