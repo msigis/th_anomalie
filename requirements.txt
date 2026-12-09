@@ -2,3 +2,4 @@ fastapi
 uvicorn
 pymongo
 matplotlib
+pydantic[email]
