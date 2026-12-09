@@ -170,46 +170,72 @@ async def get_countries():
     # ==============================================================================
 # --- ENDPOINT GET: GRAFICO A TORTA PER COUNTRY E STATUS ---
 # ==============================================================================
+import io
+import matplotlib
+matplotlib.use('Agg')  # Backend non interattivo obbligatorio per Render
+import matplotlib.pyplot as plt
+from fastapi.responses import StreamingResponse
+
+# ==============================================================================
+# --- ENDPOINT GET: GRAFICO A TORTA O BARRE (COUNTRY + STATUS) ---
+# ==============================================================================
 @app.get("/grafico")
 async def get_grafico():
     """
-    Genera e restituisce un grafico a torta basato sui documenti nel database.
-    Raggruppa i dati per 'country' e mostra la distribuzione.
+    Genera un grafico basato sui documenti nel database.
+    Raggruppa i dati per 'country' e 'status'.
+    Se le combinazioni sono <= 10, usa una torta; altrimenti usa barre orizzontali.
     """
     if collection is None:
         raise HTTPException(status_code=500, detail="Database non configurato.")
 
     try:
-        # 1. Usa l'aggregazione di MongoDB per contare i documenti per country
+        # 1. Aggregazione MongoDB: raggruppa per country e status
         pipeline = [
-            {"$group": {"_id": "$country", "count": {"$sum": 1}}},
-            {"$sort": {"count": -1}} # Ordina dal più frequente al meno
+            {
+                "$group": {
+                    "_id": {"country": "$country", "status": "$status"}, 
+                    "count": {"$sum": 1}
+                }
+            },
+            {"$sort": {"count": -1}}  # Ordina dalla combinazione più frequente
         ]
         risultati = list(collection.aggregate(pipeline))
 
         if not risultati:
             raise HTTPException(status_code=404, detail="Nessun dato trovato per generare il grafico.")
 
-        # 2. Prepara i dati per Matplotlib
-        labels = [str(r["_id"]) for r in risultati]  # I nomi delle country (es. IT, BE)
-        sizes = [r["count"] for r in risultati]      # I conteggi
+        # 2. Prepara etichette e valori
+        labels = [f"{r['_id']['country']} - {r['_id']['status']}" for r in risultati]
+        sizes = [r["count"] for r in risultati]
 
-        # 3. Crea il grafico a torta
-        plt.figure(figsize=(8, 6)) # Dimensione del grafico
-        plt.pie(sizes, labels=labels, autopct='%1.1f%%', startangle=140, colors=plt.cm.Paired.colors)
-        plt.title(f"Distribuzione Documenti per Country (Target: {DB_TARGET})")
-        plt.axis('equal') # Assicura che il grafico sia un cerchio perfetto
+        # 3. Crea il grafico (Torta se <= 10, altrimenti Barre)
+        plt.figure(figsize=(10, 6))
+        
+        if len(labels) <= 10:
+            # Grafico a torta
+            plt.pie(sizes, labels=labels, autopct='%1.1f%%', startangle=140, colors=plt.cm.Paired.colors)
+            plt.title(f"Distribuzione per Country e Status (Target: {DB_TARGET})")
+            plt.axis('equal')
+        else:
+            # Grafico a barre orizzontali (più leggibile per molte categorie)
+            plt.barh(labels, sizes, color=plt.cm.Paired.colors)
+            plt.xlabel("Numero di documenti")
+            plt.title(f"Distribuzione per Country e Status (Target: {DB_TARGET})")
+            plt.gca().invert_yaxis() # Mette la barra più lunga in alto
 
-        # 4. Salva il grafico in un buffer di memoria (invece che su disco)
+        plt.tight_layout() # Evita che le etichette vengano tagliate
+
+        # 4. Salva in memoria e restituisci
         buf = io.BytesIO()
-        plt.savefig(buf, format='png', bbox_inches='tight')
+        plt.savefig(buf, format='png', bbox_inches='tight', dpi=100)
         buf.seek(0)
-        plt.close() # Libera la memoria
+        plt.close()
 
-        # 5. Restituisce l'immagine come risposta HTTP
         return StreamingResponse(buf, media_type="image/png")
 
     except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Errore durante la generazione del grafico: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Errore durante la generazione del grafico: {str(e)}")
     
 # ==============================================================================
