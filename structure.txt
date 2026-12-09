@@ -1,0 +1,17 @@
+th_anomalie/
+│
+├── main.py                 # Punto di ingresso (crea l'app e include i router)
+├── database.py             # Connessione a MongoDB
+├── models.py               # Modelli Pydantic
+├── utils.py                # Funzioni di supporto (flatten, find_key)
+├── requirements.txt
+│
+├── routers/                # Cartella per gli endpoint divisi per logica
+│   ├── __init__.py
+│   ├── anomalie.py         # Endpoints /inserisci, /leggi
+│   ├── stats.py            # Endpoints /countries, /grafico
+│   └── email.py            # Endpoints /email-config, /invia-grafici
+│
+└── services/               # Logica che non riguarda HTTP (es. invio email)
+    ├── __init__.py
+    └── mailer.py           # Funzione per inviare l'email (Brevo)
